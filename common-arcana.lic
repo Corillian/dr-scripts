@@ -348,7 +348,7 @@ module DRCA
     elsif tied
       DRC.bput("untie my #{focus} from my #{tied}", 'You remove', '[Y|y]ou untie')
     elsif sheathed
-      DRC.bput("wield my #{focus}", 'You draw out your')
+      DRC.bput("wield my #{focus}", 'You draw out your', 'You deftly remove')
     else
       DRC.bput("get my #{focus}", 'You get')
     end
@@ -368,7 +368,7 @@ module DRCA
     elsif sheathed
       DRC.bput("sheathe #{focus}", "You sheathe")
     else
-      DRC.bput("stow my #{focus}", 'You put', 'You easily strap your')
+      DRC.bput("stow my #{focus}", 'You put', 'You easily strap your', 'You secure')
     end
   end
 
