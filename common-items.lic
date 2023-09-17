@@ -115,6 +115,7 @@ module DRCI
     /^You work your way into/,
     /^You are already wearing/,
     /^Gritting your teeth, you grip/,
+    /put it on/, # weird clerical collar thing, trying to make it a bit generic
     /slide effortlessly onto your/,
     /^You carefully arrange/,
     /^A brisk chill rushes through you as you wear/, # some hiro bearskin gloves interlaced with strips of ice-veined leather
@@ -1075,12 +1076,18 @@ module DRCI
 
   def give_item?(target, item = nil)
     command = item ? "give my #{item} to #{target}" : "give #{target}"
-    case DRC.bput(command, { 'timeout' => 35 }, /give it to me again/, /^You don't need to specify the object/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
+    case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
     when *GIVE_ITEM_SUCCESS_PATTERNS
       true
     when *GIVE_ITEM_FAILURE_PATTERNS
       false
     when /give it to me again/
+      give_item?(target, item)
+    when /already has an outstanding offer/
+      pause 5
+      give_item?(target, item)
+    when /GIVE it again/
+      waitrt
       give_item?(target, item)
     when /You don't need to specify the object/
       if DRC.right_hand.include?(item)
@@ -1107,14 +1114,9 @@ module DRCI
   # GEM POUCH HANDLING ROUTINES
   #########################################
   def swap_out_full_gempouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container = nil, spare_gem_pouch_container = nil, should_tie_gem_pouches = false)
-    if DRC.left_hand
-      lowered_item = DRC.left_hand
-      if lowered_item
-        unless lower_item?(DRC.left_hand)
-          DRC.message("Could not lower item in left hand.")
-          return false
-        end
-      end
+    unless DRC.left_hand.nil? || DRC.right_hand.nil?
+      DRC.message("No free hand. Not swapping pouches now.")
+      return false
     end
 
     unless remove_and_stow_pouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container)
@@ -1134,15 +1136,7 @@ module DRCI
 
     tie_gem_pouch(gem_pouch_adjective, gem_pouch_noun) if should_tie_gem_pouches
 
-    if lowered_item
-      unless get_item?(lowered_item) && stow_item?(lowered_item)
-        DRC.message(" Could not get and stow lowered item.")
-        return false
-      end
-      return true
-    else
-      return true
-    end
+    return true
   end
 
   def remove_and_stow_pouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container = nil)
@@ -1188,7 +1182,7 @@ module DRCI
         end
         fill_gem_pouch_with_container(gem_pouch_adjective, gem_pouch_noun, source_container, full_pouch_container, spare_gem_pouch_container, should_tie_gem_pouches)
       end
-      tie_gem_pouch(gem_pouch_adjective, gem_pouch_noun)
+      tie_gem_pouch(gem_pouch_adjective, gem_pouch_noun) if should_tie_gem_pouches
       fill_gem_pouch_with_container(gem_pouch_adjective, gem_pouch_noun, source_container, full_pouch_container, spare_gem_pouch_container, should_tie_gem_pouches)
     end
   end

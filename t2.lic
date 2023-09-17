@@ -9,13 +9,19 @@ custom_require.call(%w[common common-arcana equipmanager])
 
 class T2
   def initialize
-    arg_definitions = [[]]
+    arg_definitions = [
+      [
+        { name: 'nodelay', regex: /nodelay/i, optional: true, description: 'Skip settings.t2_startup_delay' }
+      ]
+    ]
+
     @args = parse_args(arg_definitions, true)
 
     @settings = get_settings(@args.flex)
 
     @shutdown = false
-    fput('awaken')
+
+    fput('awaken') unless @settings.t2_skip_awaken
 
     @counter = 0
     UserVars.t2_timers ||= {}
@@ -26,6 +32,10 @@ class T2
       else
         fput("avoid #{avoid['type']}")
       end
+    end
+
+    if !@args.nodelay && @settings.t2_startup_delay.to_i > 0
+      pause until Time.now - DRSkill.start_time > @settings.t2_startup_delay
     end
   end
 
@@ -59,6 +69,10 @@ class T2
         end
         echo "***STATUS*** Starting (#{trainable['start']}) #{trainable_title}"
         trainable_start_time = Time.now
+        if @settings.t2_burgle_every_block
+          echo "***STATUS*** Trying to burgle"
+          DRC.wait_for_script_to_complete("burgle", ["start"])
+        end
         execute_actions(trainable['scripts'])
         update_cooldown(trainable['skill']) if has_cooldown?(trainable['skill'])
         echo "***STATUS*** Completed #{trainable_title} in #{Time.at(Time.now - trainable_start_time).strftime("%Mm:%Ss")}"

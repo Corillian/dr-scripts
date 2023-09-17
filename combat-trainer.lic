@@ -293,6 +293,7 @@ class SetupProcess
 
     # Invoke Focus
     return unless game_state.weapon_skill == 'Targeted Magic' && game_state.weapon_name
+    return unless DRCI.get_item?(game_state.weapon_name)
 
     DRC.bput("invoke #{game_state.weapon_name}", 'You')
     waitrt?
@@ -339,6 +340,12 @@ class LootProcess
     @equipment_manager = equipment_manager
     echo('New LootProcess') if $debug_mode_ct
     skinning = settings.skinning
+
+    @worn_trashcan = settings.worn_trashcan
+    echo("  @worn_trashcan: #{@worn_trashcan}") if $debug_mode_ct
+
+    @worn_trashcan_verb = settings.worn_trashcan_verb
+    echo("  @worn_trashcan_verb: #{@worn_trashcan_verb}") if $debug_mode_ct
 
     @skin = skinning['skin'] || false
     echo("  @skin: #{@skin}") if $debug_mode_ct
@@ -497,25 +504,22 @@ class LootProcess
   end
 
   def execute(game_state)
+    if DRRoom.room_objs.include?("junk")
+      @dump_item_count -= 3
+    end
     if (Time.now - @dump_timer > 300) && @dump_junk && DRRoom.room_objs.count >= @dump_item_count
       fput 'DUMP JUNK'
       @dump_timer = Time.now
     end
-    if @autoloot_container && @autoloot_gems && (Time.now - @autoloot_fill_gem_pouch_timer > @autoloot_fill_gem_pouch_delay)
-      DRCI.fill_gem_pouch_with_container(
-        @gem_pouch_adjective,
-        @gem_pouch_noun,
-        @autoloot_container,
-        @full_pouch_container,
-        @spare_gem_pouch_container,
-        @tie_pouch
-      )
-      @autoloot_fill_gem_pouch_timer = Time.now
-    end
+
+    fill_pouch_with_autolooter(game_state) if @autoloot_container && @autoloot_gems
 
     game_state.mob_died = false
+
     dispose_body(game_state)
+
     stow_lootables(game_state)
+
     if (game_state.mob_died || game_state.npcs.empty?) && game_state.finish_killing?
       15.times do
         break unless Flags['using-corpse']
@@ -527,9 +531,30 @@ class LootProcess
       echo('LootProcess::clean_up') if $debug_mode_ct
       game_state.next_clean_up_step
     end
+
     return true if game_state.finish_spell_casting? || game_state.stowing?
 
     false
+  end
+
+  def fill_pouch_with_autolooter(game_state)
+    return unless (Time.now - @autoloot_fill_gem_pouch_timer) > @autoloot_fill_gem_pouch_delay
+    return unless (DRC.left_hand.nil? || game_state.currently_whirlwinding)
+
+    game_state.sheath_whirlwind_offhand if game_state.currently_whirlwinding
+
+    DRCI.fill_gem_pouch_with_container(
+      @gem_pouch_adjective,
+      @gem_pouch_noun,
+      @autoloot_container,
+      @full_pouch_container,
+      @spare_gem_pouch_container,
+      @tie_pouch
+    )
+
+    @autoloot_fill_gem_pouch_timer = Time.now
+
+    game_state.wield_whirlwind_offhand if game_state.currently_whirlwinding
   end
 
   def stow_loot(item, game_state)
@@ -859,6 +884,8 @@ class LootProcess
         break
       when 'cannot be skinned'
         game_state.unskinnable(mob_noun)
+        @dissect_cycle_skills.delete("Skinning")
+        @skin = false
         break
       when 'That creature cannot'
         arranges = 0
@@ -926,17 +953,21 @@ class LootProcess
                   'This ritual may only be performed on a corpse',
                   /You learn something/i,
                   'A failed or completed ritual has rendered',
-                  'You realize after a few seconds')
+                  'You realize after a few seconds',
+                  'prevents a meaningful dissection')
     when /You succeed in dissecting the corpse/, /You learn something/i
       return true
     when /You'll gain no insights from this attempt/
       waitrt?
       fput("dissect")
       return false
-    when 'This ritual may only be performed on a corpse', 'A failed or completed ritual has rendered', 'You realize after a few seconds'
+    when 'This ritual may only be performed on a corpse', 'A failed or completed ritual has rendered', 'You realize after a few seconds', 'prevents a meaningful dissection'
       return false
     when 'While likely a fascinating study', "That'd be a waste of time.", 'You do not yet possess the knowledge'
       game_state.undissectable(mob_noun)
+      @dissect_cycle_skills.delete("First Aid")
+      @dissect_cycle_skills.delete("Thanatology") if @dissect_for_thanatology
+      @dissect = false
       return false
     when 'would probably object', "should be left alone."
       dissected?('', game_state)
@@ -1032,17 +1063,17 @@ class SafetyProcess
   end
 
   def execute(game_state)
-    if @untendable_counter > 0
+    if @untendable_counter >= 3
       echo('Skipping tendme check due to untendable backoff') if $debug_mode_ct
-      @untendable_counter -= 1
+      echo("Couldn't tend bleeders after trying three times. Stopping hunt to heal.")
+      $HUNTING_BUDDY.stop_hunting
+      $COMBAT_TRAINER.stop
     elsif bleeding? && !Script.running?('tendme')
       echo('Checking for tendable bleeders...') if $debug_mode_ct
       if DRCH.has_tendable_bleeders?
-        custom_require.call('tendme')
-      else
-        echo('Setting untendable wound backoff to prevent tendme spam...') if $debug_mode_ct
-        @untendable_counter = 3
+        DRC.wait_for_script_to_complete('tendme')
       end
+      @untendable_counter += 1
     end
 
     fput 'exit' if DRStats.health < @health_threshold
@@ -2329,7 +2360,7 @@ class AbilityProcess
   def use_egg?
     use_egg = DRC.bput('invoke my egg', 'light envelops the area briefly',
                        'The red light within the egg is dim and moves about sluggishly',
-                       'Something about the area inhibits', 'Invoke what?')
+                       'Something about the area inhibits', 'Invoke what?', 'You cannot stay hidden while using the egg.')
 
     case use_egg
     when /The red light within the egg is dim and moves about sluggishly/
@@ -2767,7 +2798,7 @@ class TrainerProcess
       waitrt?
       DRC.fix_standing
     when /^Tactics$/i
-      DRC.bput($tactics_actions.sample, 'roundtime', 'There is nothing else', 'Face what', 'You must be closer', 'You must be standing', 'Strangely, you don\'t feel like fighting right now', 'flying too high for you to attack') unless game_state.npcs.empty?
+      DRC.bput($tactics_actions.sample, 'roundtime', 'There is nothing else', 'Face what', 'You must be closer', 'You must be standing', 'Strangely, you don\'t feel like fighting right now', 'flying too high for you to attack') unless game_state.npcs.empty? || game_state.retreating?
     when /^Analyze$/i
       analyze(game_state, 0)
     when /^Hunt$/i
@@ -3032,7 +3063,7 @@ class TrainerProcess
   end
 
   def analyze(game_state, fail_count)
-    return if game_state.npcs.empty?
+    return if game_state.npcs.empty? || game_state.retreating?
     return if fail_count > @analyze_retry_count
     return if DRSkill.getxp('Tactics') >= @combat_training_abilities_target
 
@@ -3405,6 +3436,7 @@ class AttackProcess
     end
 
     retrieve_action = game_state.thrown_retrieve_verb
+
     bonded_invoke_success = [ # standard and custom invoke messages
       /reuniting you with your lost belonging/,
       /In its place, you are left with your/,
@@ -3412,6 +3444,7 @@ class AttackProcess
       /depositing .* back to the rightful owner/,
       /Your .* appears within reach/,
       /you are reunited with your/,
+      /You catch/,
       /A tiny ripplegate gurgles into being near your/
     ]
 
@@ -3738,7 +3771,9 @@ class AttackProcess
   end
 
   def dance(game_state)
-    if game_state.npcs.empty?
+    return if game_state.retreating?
+
+    if game_state.npcs.empty? || game_state.retreating?
       pause 1
     else
       game_state.set_dance_queue
@@ -4007,11 +4042,11 @@ class GameState
   $blunt_skills = ['Small Blunt', 'Large Blunt', 'Twohanded Blunt']
   $staff_skills = ['Staves']
   $polearm_skills = ['Polearms']
-  $melee_skills = $edged_skills + $blunt_skills + $staff_skills + $polearm_skills
+  $melee_skills = $edged_skills + $blunt_skills + $staff_skills + $polearm_skills + ['Melee Mastery']
   $thrown_skills = ['Heavy Thrown', 'Light Thrown']
   $twohanded_skills = ['Twohanded Edged', 'Twohanded Blunt']
   $aim_skills = ['Bow', 'Slings', 'Crossbow']
-  $ranged_skills = $thrown_skills + $aim_skills
+  $ranged_skills = $thrown_skills + $aim_skills + ['Missile Mastery']
   $non_dance_skills = $ranged_skills + ['Brawling', 'Offhand Weapon']
   $tactics_actions = ['bob', 'weave', 'circle']
 
@@ -4412,6 +4447,7 @@ class GameState
   end
 
   def engage
+    return if retreating?
     return if stomp
     return if pounce
 
@@ -4422,10 +4458,11 @@ class GameState
   end
 
   def stomp
+    return if retreating?
     return false unless DRStats.barbarian? && DRStats.circle >= 100 # basic qualifications for use
+    return false unless npcs.any? # We should have an NPC to pounce on
     return false unless (@stomp_to_engage || @stomp_on_cooldown) && Flags['war-stomp-ready'] # ability is off cooldown and we've elected to use it
 
-    Flags.reset('war-stomp-ready')
     case DRC.bput("stomp",
                   /^As you feel your inner fire/,
                   /^With a heaving flex of masterfully controlled muscles/,
@@ -4450,27 +4487,31 @@ class GameState
     when /You are not ready to perform another War Stomp/, /You are too fatigued to perform a War Stomp/
       false
     else
+      Flags.reset('war-stomp-ready')
       true
     end
   end
 
   def pounce
     return false unless DRStats.ranger? # Current basic qualifications for use
+    return false unless npcs.any? # We should have an NPC to pounce on
     return false unless (@pounce_on_cooldown || @pounce_to_engage) && Flags['pounce-ready'] # ability is off cooldown and we've elected to use
 
-    Flags.reset('pounce-ready')
     case DRC.bput("pounce",
                   /You angle yourself to knock .* to the ground/,
                   /^You spring towards .*, with the/,
                   /^What are you trying to attack/,
-                  /Doing your best impression of a house cat, you pounce on absolutely nothing at all./,
-                  /You're too tired from the last time you pounced on some prey./)
+                  /Doing your best impression of a house cat, you pounce on absolutely nothing at all/,
+                  /You're too tired from the last time you pounced on some prey/)
     when /Doing your best impression/ # Not a ranger
       Flags.delete('pounce-ready')
       false
     when /You're too tired/ # ability not actually off cooldown
       false
+    when /What are you trying to attack/ # nothing to pounce on
+      false
     else
+      Flags.reset('pounce-ready')
       true
     end
   end
@@ -4519,6 +4560,7 @@ class GameState
   #   If not specified then defaults to true unless currently training 'Offhand Weapon' skill.
   # @returns name of the wielded weapon
   def wield_weapon(skill = weapon_skill, equip_main_hand = !offhand?)
+    return unless skill
     return if skill.eql?('Brawling')
     return if skill.eql?('Tactics')
 
@@ -4687,7 +4729,7 @@ class GameState
   end
 
   def skinnable?(mob_noun)
-    !@no_skins.include?(mob_noun)
+    @no_skins.none?(mob_noun)
   end
 
   def unskinnable(mob_noun)
@@ -4696,7 +4738,7 @@ class GameState
   end
 
   def dissectable?(mob_noun)
-    !@no_dissect.include?(mob_noun)
+    @no_dissect.none?(mob_noun)
   end
 
   def undissectable(mob_noun)
